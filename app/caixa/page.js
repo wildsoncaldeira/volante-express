@@ -89,12 +89,16 @@ export default function CaixaPage() {
       // Expenses
       const { data: exps } = await supabase.from('expenses').select('*').eq('account_id', targetAcc.id).gte('date', monthStart).lte('date', monthEnd).order('date', { ascending: false });
       exps?.forEach(e => {
-        const isPending = e.description.startsWith('[PENDENTE:');
+        const isPending = e.status === 'pending' || e.description?.startsWith('[PENDENTE:');
         let displayAmount = e.amount;
-        let displayTitle = e.description;
+        const displayTitle = e.description;
         if (isPending) {
-          const match = e.description.match(/\[PENDENTE: R\$ ([\d.]+)\]/);
-          if (match) displayAmount = parseFloat(match[1]);
+          if (e.requested_amount !== null && e.requested_amount !== undefined) {
+            displayAmount = Number(e.requested_amount);
+          } else {
+            const match = e.description?.match(/\[PENDENTE: R\$ ([\d.]+)\]/);
+            if (match) displayAmount = parseFloat(match[1]);
+          }
         }
         txs.push({ id: `exp-${e.id}`, type: 'out', title: displayTitle, subtitle: e.category || 'Despesa', amount: displayAmount, date: new Date(e.date), pending: isPending });
       });
@@ -128,6 +132,8 @@ export default function CaixaPage() {
     const expensePayload = {
       description: pendingDesc,
       amount: 0, // IMPORTANT: Doesn't change actual total until approved by admin
+      requested_amount: val,
+      status: 'pending',
       category: selectedCat?.name || 'Operacional',
       category_id: categoryId,
       account_id: account.id,

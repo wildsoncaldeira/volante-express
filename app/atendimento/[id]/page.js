@@ -227,17 +227,7 @@ export default function AtendimentoPage({ params }) {
       const material = inventory.find(i => i.id === selectedMaterial);
       if (material) await supabase.from('inventory').update({ quantity: material.quantity - 1 }).eq('id', selectedMaterial);
 
-      // 6. Atualiza Saldo da Conta 1
-      if (targetAccountId) {
-        const { data: accNow } = await supabase.from('accounts').select('balance').eq('id', targetAccountId).single();
-        if (accNow) await supabase.from('accounts').update({ balance: (accNow.balance || 0) + netVal }).eq('id', targetAccountId);
-      }
-
-      // 6.1 Atualiza Saldo da Conta 2
-      if (isSplitPayment && targetAccountId2) {
-        const { data: accNow2 } = await supabase.from('accounts').select('balance').eq('id', targetAccountId2).single();
-        if (accNow2) await supabase.from('accounts').update({ balance: (accNow2.balance || 0) + netVal2 }).eq('id', targetAccountId2);
-      }
+      // 6. O saldo da(s) conta(s) é atualizado atomicamente pelo trigger `trg_volante_appointments_balance` no Supabase.
 
       // 7. Dispara Notificação no Telegram (Background / Não bloqueante)
       try {

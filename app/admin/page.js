@@ -7,7 +7,7 @@ import {
     Star, Package, Plus, Save, Eye, X, PieChart as PieIcon,
     BarChart3, Users, LayoutDashboard, LogOut, Wallet,
     ArrowRightLeft, Pencil, TrendingUp, Smartphone, Trophy, ListTodo, Search, ChevronDown, ChevronLeft, ChevronRight,
-    Maximize, Download, Target, MessageSquare, ThumbsUp, ThumbsDown, Send, BotMessageSquare
+    Maximize, Download, Target, MessageSquare, ThumbsUp, ThumbsDown, Send, BotMessageSquare, History
 } from 'lucide-react';
 import { toast } from 'react-hot-toast';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -109,6 +109,10 @@ export default function AdminPage() {
     // Modais e Forms
     const [showTransferModal, setShowTransferModal] = useState(false);
     const [transferData, setTransferData] = useState({ from: '', to: '', amount: '', date: new Date().toISOString().slice(0, 10) });
+    const [showBalanceLogsModal, setShowBalanceLogsModal] = useState(false);
+    const [balanceLogs, setBalanceLogs] = useState([]);
+    const [balanceLogsLoading, setBalanceLogsLoading] = useState(false);
+    const [balanceLogsAccountFilter, setBalanceLogsAccountFilter] = useState('all');
     const [editingItem, setEditingItem] = useState(null);
     const [showEditModal, setShowEditModal] = useState(false);
     const [modalType, setModalType] = useState('');
@@ -548,18 +552,23 @@ export default function AdminPage() {
     }
 
     // --- CRUD ---
-    async function handleApproveExpense(expenseId, amount, newDesc, accountId) {
+    async function handleApproveExpense(expenseId, amount, newDesc) {
         if (!confirm('Aprovar esta saída e debitar do caixa?')) return;
-        const { error } = await supabase.from('expenses').update({
+        // O trigger `trg_volante_expenses_balance` no Supabase já debita automaticamente e registra no histórico de saldo.
+        const { data: updatedRows, error } = await supabase.from('expenses').update({
             amount: amount,
-            description: newDesc
-        }).eq('id', expenseId);
+            description: newDesc,
+            status: 'approved',
+            approved_at: new Date().toISOString(),
+            approved_by: 'Admin Painel'
+        }).eq('id', expenseId).or('status.eq.pending,description.like.[PENDENTE:%').select('id');
 
-        if (!error) {
-            const acc = accounts.find(a => a.id === accountId);
-            if (acc) await supabase.from('accounts').update({ balance: (acc.balance || 0) - amount }).eq('id', accountId);
+        if (!error && updatedRows?.length > 0) {
             fetchData();
             toast.success('Despesa aprovada!');
+        } else if (!error) {
+            fetchData();
+            toast.error('Esta despesa já foi processada anteriormente.');
         } else {
             toast.error('Erro ao aprovar: ' + error.message);
         }
@@ -677,28 +686,67 @@ export default function AdminPage() {
         e.preventDefault();
         if (transferData.from === transferData.to) return toast.error('Contas iguais!');
         const amount = Number(transferData.amount);
+        if (!amount || amount <= 0) return toast.error('Informe um valor maior que zero.');
 
-        const { data: fromAcc } = await supabase.from('accounts').select('balance').eq('id', transferData.from).single();
-        await supabase.from('accounts').update({ balance: (fromAcc?.balance || 0) - amount }).eq('id', transferData.from);
-        const { data: toAcc } = await supabase.from('accounts').select('balance').eq('id', transferData.to).single();
-        await supabase.from('accounts').update({ balance: (toAcc?.balance || 0) + amount }).eq('id', transferData.to);
-        await supabase.from('transfers').insert([{ from_account_id: transferData.from, to_account_id: transferData.to, amount: amount, date: transferData.date, description: 'Transferência Interna' }]);
+        const { error } = await supabase.rpc('perform_transfer', {
+            p_from_account_id: transferData.from,
+            p_to_account_id: transferData.to,
+            p_amount: amount,
+            p_date: transferData.date ? transferData.date + 'T12:00:00Z' : new Date().toISOString(),
+            p_description: 'Transferência Interna'
+        });
 
-        setShowTransferModal(false); fetchData(); toast.success('Transferência realizada!');
+        if (error) {
+            toast.error('Erro na transferência: ' + error.message);
+            return;
+        }
+
+        setShowTransferModal(false);
+        fetchData();
+        toast.success('Transferência realizada!');
     }
 
     async function handleAddExpense(e) {
         e.preventDefault();
-        const acc = accounts.find(a => a.id === newExpense.account_id);
-        const expensePayload = { ...newExpense, date: newExpense.date ? newExpense.date + 'T12:00:00Z' : new Date().toISOString() };
+        const expensePayload = {
+            ...newExpense,
+            amount: Number(newExpense.amount),
+            status: 'approved',
+            approved_at: new Date().toISOString(),
+            approved_by: 'Admin Painel',
+            date: newExpense.date ? newExpense.date + 'T12:00:00Z' : new Date().toISOString()
+        };
         if (expensePayload.region_id === 'matriz') expensePayload.region_id = null;
+        // O trigger `trg_volante_expenses_balance` atualiza o saldo e grava o histórico automaticamente.
         const { error } = await supabase.from('expenses').insert([expensePayload]);
         if (!error) {
-            if (acc) await supabase.from('accounts').update({ balance: (acc.balance || 0) - Number(newExpense.amount) }).eq('id', newExpense.account_id);
             setNewExpense({ description: '', amount: '', category_id: '', account_id: '', region_id: selectedRegion === 'all' ? 'matriz' : selectedRegion, date: new Date().toISOString().slice(0, 10) });
             fetchData();
             toast.success('Despesa lançada!');
         } else { toast.error('Erro: ' + error.message); }
+    }
+
+    async function openBalanceLogsModal(accountId = 'all') {
+        setBalanceLogsAccountFilter(accountId);
+        setShowBalanceLogsModal(true);
+        setBalanceLogsLoading(true);
+        try {
+            let query = supabase
+                .from('account_balance_logs')
+                .select('*')
+                .order('created_at', { ascending: false })
+                .limit(100);
+            if (accountId !== 'all') query = query.eq('account_id', accountId);
+            const { data, error } = await query;
+            if (error) {
+                toast.error('Execute o script SQL de auditoria no Supabase para habilitar o histórico de saldos.');
+                setBalanceLogs([]);
+            } else {
+                setBalanceLogs(data || []);
+            }
+        } finally {
+            setBalanceLogsLoading(false);
+        }
     }
 
     async function handleAddCategory(e) { e.preventDefault(); await supabase.from('expense_categories').insert([{ name: newCategory }]); setNewCategory(''); fetchData(); }
@@ -1596,8 +1644,14 @@ export default function AdminPage() {
                                         )}
                                     </div>
                                     <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
-                                        <div className="flex justify-between items-center mb-4"><h3 className="font-bold text-slate-800 flex items-center gap-2"><Banknote size={20} className="text-blue-600" /> Saldos</h3><button onClick={() => setShowTransferModal(true)} className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2 rounded-lg font-bold flex items-center gap-2 transition-colors"><ArrowRightLeft size={14} /> Transferir</button></div>
-                                        <motion.div initial="hidden" animate="show" variants={{ hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.1 } } }} className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">{displayAccounts.map(acc => (<motion.div variants={{ hidden: { opacity: 0, scale: 0.9 }, show: { opacity: 1, scale: 1, transition: { type: "spring" } } }} key={acc.id} className={`p-4 rounded-xl border ${acc.is_default ? 'bg-blue-50 border-blue-200 ring-1 ring-blue-300' : 'bg-gray-50 border-gray-200'}`}><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">{acc.type === 'banco' ? 'Global' : `Cx. ${acc.region_id || 'Regional'}`}</p><p className="font-bold text-sm sm:text-lg text-slate-900 truncate" title={acc.name}>{acc.name}</p><p className={`text-sm sm:text-xl font-bold mt-1 ${Number(acc.balance) < 0 ? 'text-red-600' : 'text-slate-700'}`}>R$ {Number(acc.balance).toFixed(2)}</p></motion.div>))}</motion.div>
+                                        <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+                                            <h3 className="font-bold text-slate-800 flex items-center gap-2"><Banknote size={20} className="text-blue-600" /> Saldos</h3>
+                                            <div className="flex items-center gap-2">
+                                                <button onClick={() => openBalanceLogsModal('all')} className="text-xs bg-blue-50 hover:bg-blue-100 text-blue-700 px-3 py-2 rounded-lg font-bold flex items-center gap-2 transition-colors"><History size={14} /> Histórico de Saldos</button>
+                                                <button onClick={() => setShowTransferModal(true)} className="text-xs bg-slate-100 hover:bg-slate-200 text-slate-700 px-3 py-2 rounded-lg font-bold flex items-center gap-2 transition-colors"><ArrowRightLeft size={14} /> Transferir</button>
+                                            </div>
+                                        </div>
+                                        <motion.div initial="hidden" animate="show" variants={{ hidden: { opacity: 0 }, show: { opacity: 1, transition: { staggerChildren: 0.1 } } }} className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">{displayAccounts.map(acc => (<motion.div onClick={() => openBalanceLogsModal(acc.id)} title="Clique para ver o histórico de saldo desta conta" variants={{ hidden: { opacity: 0, scale: 0.9 }, show: { opacity: 1, scale: 1, transition: { type: "spring" } } }} key={acc.id} className={`p-4 rounded-xl border cursor-pointer transition-all hover:shadow-md ${acc.is_default ? 'bg-blue-50 border-blue-200 ring-1 ring-blue-300' : 'bg-gray-50 border-gray-200'}`}><p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">{acc.type === 'banco' ? 'Global' : `Cx. ${acc.region_id || 'Regional'}`}</p><p className="font-bold text-sm sm:text-lg text-slate-900 truncate" title={acc.name}>{acc.name}</p><p className={`text-sm sm:text-xl font-bold mt-1 ${Number(acc.balance) < 0 ? 'text-red-600' : 'text-slate-700'}`}>R$ {Number(acc.balance).toFixed(2)}</p></motion.div>))}</motion.div>
                                     </div>
                                     <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
                                         <div className="p-4 border-b border-gray-100 bg-gray-50 flex flex-col gap-4">
@@ -1674,10 +1728,12 @@ export default function AdminPage() {
                                                             <td className="p-4 text-center">
                                                                 <div className="flex justify-center gap-2">
                                                                     <button onClick={() => openEditModal(t.type === 'in' ? 'appointment' : 'expense', t)} className="p-1.5 text-blue-400 hover:bg-blue-50 rounded"><Pencil size={16} /></button>
-                                                                    {t.type === 'out' && typeof t.label === 'string' && t.label.startsWith('[PENDENTE:') && (
+                                                                    {t.type === 'out' && (t.status === 'pending' || (typeof t.label === 'string' && t.label.startsWith('[PENDENTE:'))) && (
                                                                         <button onClick={() => {
-                                                                            const match = t.label.match(/\[PENDENTE: R\$ ([\d.]+)\] (.*)/);
-                                                                            if (match) handleApproveExpense(t.id, parseFloat(match[1]), match[2], t.account_id);
+                                                                            const match = typeof t.label === 'string' ? t.label.match(/\[PENDENTE: R\$ ([\d.]+)\] (.*)/) : null;
+                                                                            const amt = t.requested_amount !== null && t.requested_amount !== undefined ? Number(t.requested_amount) : (match ? parseFloat(match[1]) : 0);
+                                                                            const descClean = match ? match[2] : (t.label || 'Saída');
+                                                                            if (amt > 0) handleApproveExpense(t.id, amt, descClean);
                                                                         }} className="p-1.5 text-orange-500 hover:bg-orange-50 rounded font-bold text-[10px] mt-1">APROVAR</button>
                                                                     )}
                                                                     {t.is_primary !== false && (
@@ -1731,10 +1787,12 @@ export default function AdminPage() {
                                                             </div>
                                                             <div className="flex shrink-0 gap-1 items-center">
                                                                 <button onClick={() => openEditModal(t.type === 'in' ? 'appointment' : 'expense', t)} className="p-2 text-blue-500 bg-white hover:bg-blue-50 rounded-lg border border-slate-200 shadow-sm"><Pencil size={14}/></button>
-                                                                {t.type === 'out' && typeof t.label === 'string' && t.label.startsWith('[PENDENTE:') && (
+                                                                {t.type === 'out' && (t.status === 'pending' || (typeof t.label === 'string' && t.label.startsWith('[PENDENTE:'))) && (
                                                                     <button onClick={() => {
-                                                                        const match = t.label.match(/\[PENDENTE: R\$ ([\d.]+)\] (.*)/);
-                                                                        if (match) handleApproveExpense(t.id, parseFloat(match[1]), match[2], t.account_id);
+                                                                        const match = typeof t.label === 'string' ? t.label.match(/\[PENDENTE: R\$ ([\d.]+)\] (.*)/) : null;
+                                                                        const amt = t.requested_amount !== null && t.requested_amount !== undefined ? Number(t.requested_amount) : (match ? parseFloat(match[1]) : 0);
+                                                                        const descClean = match ? match[2] : (t.label || 'Saída');
+                                                                        if (amt > 0) handleApproveExpense(t.id, amt, descClean);
                                                                     }} className="p-2 text-orange-500 bg-white hover:bg-orange-50 rounded-lg border border-slate-200 shadow-sm font-bold text-[10px]">APROVAR</button>
                                                                 )}
                                                                 {t.is_primary !== false && (
@@ -2713,6 +2771,76 @@ export default function AdminPage() {
                             >
                                 Fechar
                             </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+            {showBalanceLogsModal && (
+                <div className="fixed inset-0 z-[75] flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm">
+                    <div className="bg-white rounded-3xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden border border-slate-200">
+                        <div className="p-5 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5">
+                                <div className="p-2 bg-blue-100 text-blue-700 rounded-xl"><History size={20} /></div>
+                                <div>
+                                    <h3 className="font-bold text-slate-900 text-base">Histórico de Saldos (Auditoria)</h3>
+                                    <p className="text-xs text-slate-500">Saldo exato registrado após cada movimentação no banco</p>
+                                </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <select
+                                    value={balanceLogsAccountFilter}
+                                    onChange={(e) => openBalanceLogsModal(e.target.value)}
+                                    className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-medium text-slate-700 outline-none"
+                                >
+                                    <option value="all">Todas as Contas</option>
+                                    {accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}
+                                </select>
+                                <button onClick={() => setShowBalanceLogsModal(false)} className="p-2 text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-xl"><X size={18} /></button>
+                            </div>
+                        </div>
+                        <div className="flex-1 overflow-y-auto p-4">
+                            {balanceLogsLoading ? (
+                                <div className="py-12 text-center text-slate-500 text-sm">Carregando histórico...</div>
+                            ) : balanceLogs.length === 0 ? (
+                                <div className="py-12 text-center text-slate-500 text-sm">Nenhuma movimentação registrada ainda.</div>
+                            ) : (
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-xs text-left whitespace-nowrap">
+                                        <thead className="bg-slate-50 text-slate-500 font-bold border-b border-slate-200">
+                                            <tr>
+                                                <th className="p-3">Data / Hora</th>
+                                                <th className="p-3">Conta</th>
+                                                <th className="p-3">Origem / Descrição</th>
+                                                <th className="p-3 text-right">Movimentação</th>
+                                                <th className="p-3 text-right">Saldo Após</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-slate-100">
+                                            {balanceLogs.map(log => (
+                                                <tr key={log.id} className="hover:bg-slate-50">
+                                                    <td className="p-3 text-slate-500">
+                                                        {new Date(log.created_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                                                    </td>
+                                                    <td className="p-3 font-semibold text-slate-700">{log.account_name || '-'}</td>
+                                                    <td className="p-3 text-slate-700 max-w-[240px] truncate" title={log.description || ''}>
+                                                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 mr-1.5">{log.source_table}</span>
+                                                        {log.description || log.operation}
+                                                    </td>
+                                                    <td className={`p-3 text-right font-bold ${Number(log.delta) >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+                                                        {Number(log.delta) >= 0 ? '+' : '-'} R$ {Math.abs(Number(log.delta)).toFixed(2)}
+                                                    </td>
+                                                    <td className={`p-3 text-right font-extrabold ${Number(log.balance_after) < 0 ? 'text-red-600' : 'text-slate-900'}`}>
+                                                        R$ {Number(log.balance_after).toFixed(2)}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            )}
+                        </div>
+                        <div className="p-4 bg-slate-50 border-t border-slate-200 flex justify-end">
+                            <button onClick={() => setShowBalanceLogsModal(false)} className="px-5 py-2 bg-slate-900 text-white text-xs font-bold rounded-xl hover:bg-slate-800">Fechar</button>
                         </div>
                     </div>
                 </div>

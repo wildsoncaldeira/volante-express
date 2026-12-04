@@ -69,35 +69,42 @@ export async function POST(request) {
       }
 
       // Verifica se já foi aprovada
-      if (!exp.description?.startsWith('[PENDENTE:')) {
+      const isPending = exp.status === 'pending' || exp.description?.startsWith('[PENDENTE:');
+      if (!isPending) {
         await answerCallback(botToken, callbackQueryId, 'ℹ️ Esta saída já foi processada anteriormente.', true);
         return NextResponse.json({ ok: true });
       }
 
       // Extrai o valor real pendente e limpa a descrição
-      const match = exp.description.match(/\[PENDENTE: R\$ ([\d.]+)\] (.*)/);
-      const parsedAmount = match ? parseFloat(match[1]) : (exp.amount || 0);
+      const match = exp.description?.match(/\[PENDENTE: R\$ ([\d.]+)\] (.*)/);
+      const parsedAmount = exp.requested_amount !== null && exp.requested_amount !== undefined
+        ? Number(exp.requested_amount)
+        : (match ? parseFloat(match[1]) : (exp.amount || 0));
       const cleanDesc = match ? match[2] : exp.description;
 
-      // 2. Atualiza a despesa
-      const { error: updateErr } = await supabase.from('expenses').update({
-        amount: parsedAmount,
-        description: cleanDesc
-      }).eq('id', expenseId);
+      // 2. Atualiza a despesa de forma atômica (garante que só aprova se ainda estiver pendente).
+      // O trigger ON UPDATE no Supabase já debita (NEW.amount - OLD.amount) do saldo da conta automaticamente.
+      const { data: updatedRows, error: updateErr } = await supabase
+        .from('expenses')
+        .update({
+          amount: parsedAmount,
+          description: cleanDesc,
+          status: 'approved',
+          approved_at: new Date().toISOString(),
+          approved_by: approverName
+        })
+        .eq('id', expenseId)
+        .eq('description', exp.description)
+        .select('id');
 
       if (updateErr) {
         await answerCallback(botToken, callbackQueryId, '❌ Erro ao atualizar despesa: ' + updateErr.message, true);
         return NextResponse.json({ ok: true });
       }
 
-      // 3. Debita do saldo da conta (caixa)
-      if (exp.account_id && parsedAmount > 0) {
-        const { data: acc } = await supabase.from('accounts').select('balance').eq('id', exp.account_id).single();
-        if (acc) {
-          await supabase.from('accounts').update({
-            balance: (acc.balance || 0) - parsedAmount
-          }).eq('id', exp.account_id);
-        }
+      if (!updatedRows || updatedRows.length === 0) {
+        await answerCallback(botToken, callbackQueryId, 'ℹ️ Esta saída já foi processada anteriormente.', true);
+        return NextResponse.json({ ok: true });
       }
 
       // 4. Notifica quem clicou
@@ -114,13 +121,26 @@ export async function POST(request) {
       // 1. Busca a despesa
       const { data: exp } = await supabase.from('expenses').select('*').eq('id', expenseId).single();
 
-      if (exp && exp.description?.startsWith('[PENDENTE:')) {
-        const cleanDesc = exp.description.replace(/\[PENDENTE: R\$ [\d.]+\] /, '');
-        
-        // Marca como recusada no banco
-        await supabase.from('expenses').update({
-          description: `[RECUSADO] ${cleanDesc}`
-        }).eq('id', expenseId);
+      if (exp && (exp.status === 'pending' || exp.description?.startsWith('[PENDENTE:'))) {
+        const cleanDesc = (exp.description || '').replace(/\[PENDENTE: R\$ [\d.]+\] /, '');
+
+        // Marca como recusada de forma atômica no banco
+        const { data: rejectedRows } = await supabase
+          .from('expenses')
+          .update({
+            description: `[RECUSADO] ${cleanDesc}`,
+            status: 'rejected',
+            approved_at: new Date().toISOString(),
+            approved_by: approverName
+          })
+          .eq('id', expenseId)
+          .eq('description', exp.description)
+          .select('id');
+
+        if (!rejectedRows || rejectedRows.length === 0) {
+          await answerCallback(botToken, callbackQueryId, 'ℹ️ Esta solicitação já foi processada anteriormente.', true);
+          return NextResponse.json({ ok: true });
+        }
 
         await answerCallback(botToken, callbackQueryId, '❌ Solicitação de saída RECUSADA.', false);
 
