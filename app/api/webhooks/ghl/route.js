@@ -1,3 +1,4 @@
+import { bloquearSemSegredo } from '../../../utils/apiAuth';
 import { createClient } from '@supabase/supabase-js';
 import { NextResponse } from 'next/server';
 
@@ -7,6 +8,12 @@ const supabase = createClient(
 );
 
 export async function POST(request) {
+  const bloqueio = bloquearSemSegredo(
+    'GHL_WEBHOOK_SECRET',
+    request.headers.get('x-webhook-token') || new URL(request.url).searchParams.get('token')
+  );
+  if (bloqueio) return bloqueio;
+
   try {
     const { searchParams } = new URL(request.url);
     const regionSlug = searchParams.get('region'); // ex: 'belo-horizonte'

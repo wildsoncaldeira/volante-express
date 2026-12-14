@@ -1,3 +1,4 @@
+import { bloquearSemSegredo } from '../../utils/apiAuth';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
@@ -41,6 +42,12 @@ async function editMessage(botToken, chatId, messageId, text) {
 }
 
 export async function POST(request) {
+  const bloqueio = bloquearSemSegredo(
+    'TELEGRAM_WEBHOOK_SECRET',
+    request.headers.get('x-telegram-bot-api-secret-token')
+  );
+  if (bloqueio) return bloqueio;
+
   try {
     const update = await request.json();
     const botToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -51,6 +58,14 @@ export async function POST(request) {
 
     const { id: callbackQueryId, data, message, from } = update.callback_query;
     if (!data) return NextResponse.json({ ok: true });
+
+    // Só aceita cliques vindos dos chats configurados
+    const chats = [process.env.TELEGRAM_CHAT_ID, process.env.TELEGRAM_EXPENSE_CHAT_ID]
+      .filter((c) => /^-?\d+$/.test(c || ''));
+    if (chats.length && !chats.includes(String(message?.chat?.id))) {
+      await answerCallback(botToken, callbackQueryId, 'Chat não autorizado.', true);
+      return NextResponse.json({ ok: true });
+    }
 
     const [action, expenseId] = data.split(':');
     const approverName = from.first_name ? `${from.first_name} ${from.last_name || ''}`.trim() : from.username || 'Administrador';

@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '../../utils/apiFetch';
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
@@ -73,8 +74,8 @@ export default function MetaAdsDashboard() {
                 }
 
                 const [insightsRes, campRes] = await Promise.all([
-                    fetch(insightsUrl),
-                    fetch(`/api/meta/campaigns`)
+                    apiFetch(insightsUrl),
+                    apiFetch(`/api/meta/campaigns`)
                 ]);
                 
                 const insightsJson = await insightsRes.json();
@@ -106,7 +107,7 @@ export default function MetaAdsDashboard() {
         toast.loading('Atualizando status...', { id: 'toggle' });
         
         try {
-            const res = await fetch('/api/meta/update', {
+            const res = await apiFetch('/api/meta/update', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ objectId, action: 'status', value: newStatus })
@@ -129,7 +130,7 @@ export default function MetaAdsDashboard() {
             } else {
                 toast.success('Status atualizado!', { id: 'toggle' });
                 // Recarrega campanhas
-                const campRes = await fetch(`/api/meta/campaigns`);
+                const campRes = await apiFetch(`/api/meta/campaigns`);
                 const campJson = await campRes.json();
                 if (!campJson.error) setCampaigns(campJson.data || []);
             }
@@ -149,7 +150,7 @@ export default function MetaAdsDashboard() {
 
         toast.loading('Atualizando orçamento...', { id: 'budget' });
         try {
-            const res = await fetch('/api/meta/update', {
+            const res = await apiFetch('/api/meta/update', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ objectId, action: 'budget', value: newBudget })
@@ -171,7 +172,7 @@ export default function MetaAdsDashboard() {
                 })));
             } else {
                 toast.success('Orçamento atualizado!', { id: 'budget' });
-                const campRes = await fetch(`/api/meta/campaigns`);
+                const campRes = await apiFetch(`/api/meta/campaigns`);
                 const campJson = await campRes.json();
                 if (!campJson.error) setCampaigns(campJson.data || []);
             }

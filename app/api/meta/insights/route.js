@@ -1,4 +1,5 @@
 export const dynamic = 'force-dynamic';
+import { bloquearSemAdmin } from '../../../utils/apiAuth';
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
@@ -54,6 +55,9 @@ function getDateRanges(rangeStr, customStart, customEnd) {
 }
 
 export async function GET(request) {
+  const bloqueio = await bloquearSemAdmin(request);
+  if (bloqueio) return bloqueio;
+
     try {
         const { searchParams } = new URL(request.url);
         const rangeStr = searchParams.get('range') || 'today';

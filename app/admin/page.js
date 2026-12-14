@@ -501,7 +501,7 @@ export default function AdminPage() {
         try {
             const res = await fetch('/api/bot-proxy', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', ...(await botAuthHeaders()) },
                 body: JSON.stringify({
                     message: userMsg.content,
                     contactName: botTestForm.contactName,

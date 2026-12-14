@@ -1,6 +1,10 @@
+import { bloquearSemLogin } from '../../../utils/apiAuth';
 import { NextResponse } from 'next/server';
 
 export async function POST(request) {
+  const bloqueio = await bloquearSemLogin(request);
+  if (bloqueio) return bloqueio;
+
   try {
     const body = await request.json();
     const {

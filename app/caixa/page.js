@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '../utils/apiFetch';
 
 import { useEffect, useState } from 'react';
 import { createBrowserClient } from '@supabase/ssr';
@@ -152,7 +153,7 @@ export default function CaixaPage() {
 
       // Dispara Notificação no Telegram em segundo plano
       if (insertedExp?.id) {
-        fetch('/api/notifications/expense', {
+        apiFetch('/api/notifications/expense', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

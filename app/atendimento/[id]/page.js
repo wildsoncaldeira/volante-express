@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '../../utils/apiFetch';
 
 import { useEffect, useState, use } from 'react';
 import { createBrowserClient } from '@supabase/ssr';
@@ -232,7 +233,7 @@ export default function AtendimentoPage({ params }) {
       // 7. Dispara Notificação no Telegram (Background / Não bloqueante)
       try {
         const materialObj = inventory.find(i => i.id === selectedMaterial);
-        fetch('/api/notifications/telegram', {
+        apiFetch('/api/notifications/telegram', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

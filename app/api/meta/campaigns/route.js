@@ -1,8 +1,12 @@
 export const dynamic = 'force-dynamic';
+import { bloquearSemAdmin } from '../../../utils/apiAuth';
 import { NextResponse } from 'next/server';
 import { identifyCityFromAdSet } from '../../../utils/meta';
 
 export async function GET(request) {
+  const bloqueio = await bloquearSemAdmin(request);
+  if (bloqueio) return bloqueio;
+
     try {
         const META_TOKEN = process.env.META_ACCESS_TOKEN;
         const AD_ACCOUNT_ID = process.env.META_AD_ACCOUNT_ID;

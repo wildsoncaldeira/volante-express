@@ -1,6 +1,10 @@
+import { bloquearSemAdmin } from '../../../utils/apiAuth';
 import { NextResponse } from 'next/server';
 
 export async function POST(request) {
+  const bloqueio = await bloquearSemAdmin(request);
+  if (bloqueio) return bloqueio;
+
     try {
         const body = await request.json();
         const { objectId, action, value } = body; 
@@ -15,6 +19,15 @@ export async function POST(request) {
         const META_TOKEN = process.env.META_ACCESS_TOKEN;
         if (!META_TOKEN) {
             return NextResponse.json({ message: 'Modo simulação: Ação não executada pois não há token.' });
+        }
+
+        const statusValido = action === 'status' && ['ACTIVE', 'PAUSED'].includes(value);
+        const orcamentoValido = action === 'budget' && Number(value) > 0;
+        if (!/^\d+$/.test(String(objectId))) {
+            return NextResponse.json({ error: 'ID inválido' }, { status: 400 });
+        }
+        if (!statusValido && !orcamentoValido) {
+            return NextResponse.json({ error: 'Ação ou valor inválido' }, { status: 400 });
         }
 
         let updatePayload = {};
